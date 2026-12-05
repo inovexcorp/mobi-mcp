@@ -101,11 +101,15 @@ if __name__ == "__main__":
         :param search_for: The substring to search for within the entities' metadata.
         :param offset: The starting point within the total result set to return.
         :param limit: The maximum number of entities to return.
-        :param types: A list of entity types to filter the search results, or None for no filtering.
+        :param types: A list of record types to restrict the search to (the same record type IRIs that
+            record_search accepts, e.g. http://mobi.com/ontologies/ontology-editor#OntologyRecord), or None
+            for no filtering. These are the types of the records containing the entities, not the types of
+            the entities themselves.
         :param keywords: A list of keywords to filter the search results, or None for no filtering.
         :return: Any
         """
-        return mobi.entity_search(search_for, offset=offset, limit=limit, sort="entityName", ascending=True)
+        return mobi.entity_search(search_for, offset=offset, limit=limit, sort="entityName", ascending=True,
+                                  types=types, keywords=keywords)
 
 
     @mcp.tool(name="fetch_ontology_data",

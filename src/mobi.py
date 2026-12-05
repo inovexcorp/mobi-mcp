@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import tempfile
 import urllib.parse
@@ -13,12 +14,9 @@ default_catalogs: str = "http://mobi.com/catalog-local"
 default_branch_type: str = "http://mobi.com/ontologies/catalog#Branch"
 rest_context: str = "mobirest"
 
-record_types: list[str] = [
-    "http://mobi.com/ontologies/ontology-editor#OntologyRecord",
-    "http://mobi.com/ontologies/shapes-graph-editor#ShapesGraphRecord",
-    "http://mobi.com/ontologies/delimited#MappingRecord",
-    "http://mobi.com/ontologies/dataset#DatasetRecord",
-]
+# Log rather than print: with the stdio MCP transport, stdout carries the JSON-RPC stream, so anything printed
+# there corrupts the protocol. Logging goes to stderr.
+logger = logging.getLogger(__name__)
 
 
 class MobiClient:
@@ -117,8 +115,9 @@ class MobiClient:
         :type sort: str, optional
         :param ascending: Whether to sort in ascending order. Defaults to True.
         :type ascending: bool, optional
-        :param types: List of entity types to filter the search. If None, includes all types by
-                      default.
+        :param types: List of record type IRIs to restrict the search to (the types of the records
+                      containing the entities, not of the entities themselves). If None, searches
+                      all record types.
         :type types: list[str], optional
         :param keywords: List of keywords to further filter the entities in the search. If None,
                          includes all entities matching the query regardless of keywords.
@@ -135,10 +134,11 @@ class MobiClient:
             "sort": sort,
             "ascending": ascending,
         }
+        # Mobi reads these as repeated query parameters, which is how requests encodes a list
         if types:
-            params["type"] = ",".join(types)
+            params["type"] = types
         if keywords:
-            params["keywords"] = ",".join(keywords)
+            params["keywords"] = keywords
         # make the request with the constructed parameters
         return self._make_request(url, "GET", params)
 
@@ -148,8 +148,7 @@ class MobiClient:
         """
         List records from the specified catalog. This method retrieves a list of
         records based on the provided filter criteria such as pagination offset,
-        limit, keywords, search text, or record types. It raises an error if the
-        specified record types are invalid.
+        limit, keywords, search text, or record types.
 
         :param catalog_id: The identifier of the catalog from which records will
                            be retrieved. Defaults to `default_catalogs`.
@@ -159,25 +158,24 @@ class MobiClient:
         :param keywords: A list of keywords to filter records by. Defaults to None.
         :param search_text: Text to perform a full-text search on records.
                             Defaults to None.
-        :param types: A list of record types to filter the results. If provided,
-                      it must contain valid types. Defaults to None.
+        :param types: A list of record type IRIs to filter the results.
+                      Defaults to None.
         :return: A dictionary containing the retrieved records, filtered
                  according to the specified criteria.
         :rtype: dict
-        :raises ValueError: If the provided `types` are not among the expected
-                            valid record types.
         """
         url = f"{self.base_url}/{rest_context}/catalogs/{urllib.parse.quote(catalog_id, safe='')}/records"
         params: dict = {
             "offset": offset,
             "limit": limit,
         }
+        # Mobi reads keywords and type as repeated query parameters, which is how requests encodes a list
         if keywords:
-            params["keywords"] = ",".join(keywords)
+            params["keywords"] = keywords
         if search_text:
             params["searchText"] = search_text
         if types:
-            params["type"] = ",".join(types)
+            params["type"] = types
         return self._make_request(url, "GET", params)
 
     def create_branch_on_record(self, record_id: str, title: str, description: str, commit_iri: str,
@@ -201,18 +199,20 @@ class MobiClient:
         :param branch_type: The type of branch to be created, usually specifying behavior
             or purpose. Defaults to `default_branch_type`.
         :type branch_type: str, optional
-        :return: The response object resulting from the request to create the branch.
-        :rtype: object
+        :return: The IRI of the newly created branch, or None if the request failed.
+        :rtype: str | None
         """
         url: str = (f"{self.base_url}/{rest_context}/catalogs/{urllib.parse.quote(catalog_id, safe='')}"
                     f"/records/{urllib.parse.quote(record_id, safe='')}/branches")
-        params: dict = {
-            "type": branch_type,
-            "title": title,
-            "description": description,
-            "commitId": commit_iri,
+        # Mobi expects these as multipart form fields, not query parameters. A (None, value) tuple makes
+        # requests send a plain form field while still encoding the body as multipart/form-data.
+        form_fields: dict = {
+            "type": (None, branch_type),
+            "title": (None, title),
+            "description": (None, description or ""),
+            "commitId": (None, commit_iri),
         }
-        return self._make_request(url, "POST", params)
+        return self._make_request(url, "POST", files=form_fields)
 
     def get_shapes_graph(self, record_id: str, branch_id: str | None = None, commit_id: str | None = None,
                          rdf_format: str = "turtle"):
@@ -235,8 +235,8 @@ class MobiClient:
         :param rdf_format: The format in which the RDF data should be returned.
             Defaults to "turtle".
         :type rdf_format: str
-        :return: The response of the HTTP GET request, typically containing the shapes
-            graph data in the specified format.
+        :return: The shapes graph serialized in the requested format (a string, unless
+            the server answers with JSON), or None if the request failed.
         :rtype: Any
         """
         url = f"{self.base_url}/{rest_context}/shapes-graphs/{urllib.parse.quote(record_id, safe='')}"
@@ -283,7 +283,8 @@ class MobiClient:
             if markdown_description:
                 data["markdown"] = markdown_description
             if keywords:
-                data["keywords"] = ",".join(keywords)
+                # One form field per keyword; a comma-joined string would be stored as a single keyword
+                data["keywords"] = keywords
 
             # Prepare files for multipart upload
             with open(ttl_file_path, 'rb') as ttl_file:
@@ -302,7 +303,7 @@ class MobiClient:
                 )
 
                 # Process response similar to _make_request method
-                if response.status_code is not 201:
+                if response.status_code != 201:
                     raise IOError(f"Error occurred creating ontology: {response.status_code}: "
                                   f"{response.reason} - {response.text[:500]}")
                 else:
@@ -333,42 +334,51 @@ class MobiClient:
         graph.serialize(destination=temp_file_path, format='turtle')
         return temp_file_path
 
-    def _make_request(self, url: str, method: str, params: dict = None, body: str | None = None,
-                      headers: dict | None = None) -> Optional[
-        Dict[Any, Any]]:
+    def _make_request(self, url: str, method: str, params: dict | None = None, body: str | None = None,
+                      headers: dict | None = None, files: dict | None = None) -> Any:
+        """
+        Execute an authenticated HTTP request against the Mobi REST API.
+
+        :param url: The full URL to request.
+        :param method: The HTTP method to use.
+        :param params: Optional query parameters. List values are sent as repeated parameters.
+        :param body: Optional raw request body.
+        :param headers: Optional request headers.
+        :param files: Optional multipart form parts, in the format accepted by `requests`.
+        :return: The parsed JSON for a JSON response, the raw text for any other non-empty response (e.g. an
+            RDF serialization or a plain-text IRI), an empty dict for an empty response, or None if the
+            request failed.
+        """
         try:
             response = requests.request(method, url,
                                         data=body,
                                         headers=headers,
                                         params=params,
+                                        files=files,
                                         auth=(self.username, self.password),
                                         verify=not self.ignore_cert)
-            # Check if request was successful
-            if not response.ok:
-                print(f"HTTP Error {response.status_code}: {response.reason}")
-                print(f"Response content: {response.text[:500]}...")
-                return None
-
-            # Check if response has content
-            if not response.text.strip():
-                print("Warning: Empty response received")
-                return {}
-
-            # Check if response is JSON
-            content_type = response.headers.get('content-type', '').lower()
-            if 'application/json' not in content_type:
-                print(f"Warning: Response is not JSON. Content-Type: {content_type}")
-                print(f"Response content: {response.text[:500]}...")
-                return None
-            else:
-                # Parse JSON
-                try:
-                    return response.json()
-                except json.JSONDecodeError as e:
-                    print(f"JSON decode error: {e}")
-                    print(f"Response content: {response.text[:500]}...")
-                    return None
-
         except RequestException as e:
-            print(f"Request failed: {e}")
+            logger.error("Request failed: %s", e)
+            return None
+
+        # Check if request was successful
+        if not response.ok:
+            logger.error("HTTP Error %s: %s - %s", response.status_code, response.reason, response.text[:500])
+            return None
+
+        # Check if response has content
+        if not response.text.strip():
+            logger.warning("Empty response received from %s %s", method, url)
+            return {}
+
+        # Several endpoints legitimately answer with something other than JSON (RDF serializations, the IRI of
+        # a newly created branch), so hand that content back as text.
+        content_type = response.headers.get('content-type', '').lower()
+        if 'json' not in content_type:
+            return response.text
+
+        try:
+            return response.json()
+        except json.JSONDecodeError as e:
+            logger.error("JSON decode error: %s - %s", e, response.text[:500])
             return None

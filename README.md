@@ -70,6 +70,17 @@ python script with the argument `--sse`).
 This also assumes that you are running an instance of Mobi as well. If you want to try and run one locally,
 see instructions [HERE](https://inovexcorp.github.io/mobi-docs/latest/index.html#installing_the_docker_image).
 
+### Running in a container
+`make run_docker` builds the image and starts the server with the SSE transport on port 8000. The `MOBI_*` variables
+set in your shell are passed through to the container, for example:
+
+```bash
+MOBI_BASE_URL=https://host.docker.internal:8443 MOBI_USERNAME=admin MOBI_PASSWORD=admin make run_docker
+```
+
+Inside a container `127.0.0.1` is the container itself, so point `MOBI_BASE_URL` at an address the container can reach
+(`host.docker.internal` with Docker, `host.containers.internal` with Podman).
+
 ## Configuration
 
 The MCP server requires the following environment variables:
@@ -115,7 +126,8 @@ Search the Mobi catalog for records whose metadata contain a specified string.
   - `search_for` (str): Substring to search for within entities' metadata
   - `offset` (int): Starting point within the result set
   - `limit` (int): Maximum number of entities to return
-  - `types` (list[str], optional): Entity types to filter by
+  - `types` (list[str], optional): Record types to restrict the search to (same IRIs as `record_search`); these are
+    the types of the containing records, not of the entities
   - `keywords` (list[str], optional): Keywords to filter by
 
 ### Data Retrieval Tools

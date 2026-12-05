@@ -15,4 +15,6 @@ docker:
 	$(ENGINE)  build -t mobi-mcp .
 
 run_docker: docker
-	$(ENGINE) run --rm --name mobi-mcp -p 8000:8000 mobi-mcp:latest
+	$(ENGINE) run --rm --name mobi-mcp -p 8000:8000 \
+		-e MOBI_BASE_URL -e MOBI_USERNAME -e MOBI_PASSWORD -e MOBI_IGNORE_CERT \
+		mobi-mcp:latest
